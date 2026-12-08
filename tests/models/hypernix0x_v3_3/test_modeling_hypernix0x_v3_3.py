@@ -177,6 +177,8 @@ class HyperNix0xV33ModelTest(CausalLMModelTest, unittest.TestCase):
             cache = model(input_ids, use_cache=True).cache
         self.assertIsInstance(cache, HyperNix0xV33Cache)
         cache.batch_repeat_interleave(2)
+        self.assertEqual(cache.batch_size, 4)
+        self.assertEqual(len(cache), len(cache.layer_caches))
         for layer_cache in cache.layer_caches.values():
             tensor = layer_cache.key_new
             if tensor is None:
@@ -184,6 +186,8 @@ class HyperNix0xV33ModelTest(CausalLMModelTest, unittest.TestCase):
             self.assertEqual(tensor.shape[0], 4)
         cache.reset()
         self.assertEqual(cache.get_seq_length(), 0)
+        self.assertEqual(cache.batch_size, 0)
+        self.assertFalse(cache.is_initialized)
         self.assertEqual(len(cache.layer_caches), 0)
         self.assertEqual(len(cache.gate_sums), 0)
 
