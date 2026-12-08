@@ -129,6 +129,68 @@ class HyperNix0xV33ModelTest(CausalLMModelTest, unittest.TestCase):
     def test_cache_format(self):
         pass
 
+    def test_prepare_inputs_for_generation_slices_to_unseen_tokens(self):
+        config = HyperNix0xV33Config(
+            vocab_size=60,
+            hidden_size=32,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            window_size=5,
+            chunk_size=3,
+            num_slots=2,
+            slot_dim=16,
+            num_prelude_layers=1,
+            num_core_layers=1,
+            num_loops=2,
+            num_coda_layers=1,
+            kv_bits=0,
+        )
+        model = HyperNix0xV33ForCausalLM(config).to(torch_device).eval()
+        cache = HyperNix0xV33Cache(config, config.num_loops)
+        cache.seen = 5
+        input_ids = torch.arange(8, device=torch_device).view(1, -1)
+        prepared = model.prepare_inputs_for_generation(input_ids, cache=cache, use_cache=True)
+        self.assertEqual(prepared["input_ids"].shape[-1], 3)
+        torch.testing.assert_close(prepared["input_ids"], input_ids[:, -3:])
+        self.assertIs(prepared["cache"], cache)
+
+    def test_cache_batch_expansion_and_reset(self):
+        config = HyperNix0xV33Config(
+            vocab_size=60,
+            hidden_size=32,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            window_size=5,
+            chunk_size=3,
+            num_slots=2,
+            slot_dim=16,
+            num_prelude_layers=1,
+            num_core_layers=1,
+            num_loops=2,
+            num_coda_layers=1,
+            tool_layer=False,
+            kv_bits=0,
+        )
+        model = HyperNix0xV33ForCausalLM(config).to(torch_device).eval()
+        input_ids = torch.randint(0, 60, (2, 12), device=torch_device)
+        with torch.no_grad():
+            cache = model(input_ids, use_cache=True).cache
+        self.assertIsInstance(cache, HyperNix0xV33Cache)
+        cache.batch_repeat_interleave(2)
+        self.assertEqual(cache.batch_size, 4)
+        self.assertEqual(len(cache), len(cache.layer_caches))
+        for layer_cache in cache.layer_caches.values():
+            tensor = layer_cache.key_new
+            if tensor is None:
+                tensor = layer_cache.key_old.raw
+            self.assertEqual(tensor.shape[0], 4)
+        cache.reset()
+        self.assertEqual(cache.get_seq_length(), 0)
+        self.assertEqual(cache.batch_size, 0)
+        self.assertFalse(cache.is_initialized)
+        self.assertEqual(len(cache.layer_caches), 0)
+        self.assertEqual(len(cache.gate_sums), 0)
+
     def test_cache_decodes_like_the_full_pass_when_lossless(self):
         config = HyperNix0xV33Config(
             vocab_size=60,

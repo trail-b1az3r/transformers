@@ -396,6 +396,43 @@ class HyperNix0xV33Cache(Cache):
     def get_max_length(self, layer_idx: int | None = None) -> int:
         return -1
 
+    def __len__(self) -> int:
+        return len(self.layer_caches)
+
+    def _batch_sample(self) -> torch.Tensor | None:
+        for layer_cache in self.layer_caches.values():
+            for name in layer_cache.tensors():
+                value = getattr(layer_cache, name)
+                if value is not None:
+                    return value
+            for store in (layer_cache.key_old, layer_cache.value_old, layer_cache.summary_key, layer_cache.summary_value):
+                if store.raw is not None:
+                    return store.raw
+                if store.parts:
+                    return next(iter(store.parts[0].values()))
+        return next(iter(self.gate_sums.values()), None)
+
+    @property
+    def batch_size(self) -> int:
+        sample = self._batch_sample()
+        return 0 if sample is None else sample.shape[0]
+
+    @property
+    def is_initialized(self) -> bool:
+        return self.seen > 0 and bool(self.layer_caches)
+
+    @property
+    def is_linear(self) -> list[bool]:
+        return [False] * len(self.layer_caches)
+
+    @property
+    def is_sliding(self) -> list[bool]:
+        return [False] * len(self.layer_caches)
+
+    @property
+    def is_dummy(self) -> list[bool]:
+        return [False] * len(self.layer_caches)
+
     @property
     def is_compileable(self) -> bool:
         return False
@@ -411,6 +448,22 @@ class HyperNix0xV33Cache(Cache):
         for layer_cache in self.layer_caches.values():
             layer_cache.select_batch(indices)
         self.gate_sums = {k: v.index_select(0, indices.to(v.device)) for k, v in self.gate_sums.items()}
+
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        """Expand every recurrent/cache tensor for beam or return-sequence expansion."""
+        if repeats == 1:
+            return
+        sample = self._batch_sample()
+        if sample is None:
+            return
+        indices = torch.arange(sample.shape[0], device=sample.device).repeat_interleave(repeats)
+        self.batch_select_indices(indices)
+
+    def reset(self) -> None:
+        """Clear this cache in place so it can be reused for a fresh prompt."""
+        self.layer_caches.clear()
+        self.gate_sums.clear()
+        self.seen = 0
 
     def nbytes(self) -> int:
         return sum(c.nbytes() for c in self.layer_caches.values()) + sum(
@@ -1084,7 +1137,9 @@ class HyperNix0xV33ForCausalLM(HyperNix0xV33PreTrainedModel, GenerationMixin):
             next_sequence_length = input_ids.shape[1] - cache.seen
         else:
             next_sequence_length = None
-        return super().prepare_inputs_for_generation(
+        # Bypass V3/V3-2's no-cache overrides: they intentionally force the full prompt.
+        return GenerationMixin.prepare_inputs_for_generation(
+            self,
             input_ids,
             next_sequence_length=next_sequence_length,
             cache=cache,
