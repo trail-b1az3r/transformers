@@ -396,6 +396,43 @@ class HyperNix0xV33Cache(Cache):
     def get_max_length(self, layer_idx: int | None = None) -> int:
         return -1
 
+    def __len__(self) -> int:
+        return len(self.layer_caches)
+
+    def _batch_sample(self) -> torch.Tensor | None:
+        for layer_cache in self.layer_caches.values():
+            for name in layer_cache.tensors():
+                value = getattr(layer_cache, name)
+                if value is not None:
+                    return value
+            for store in (layer_cache.key_old, layer_cache.value_old, layer_cache.summary_key, layer_cache.summary_value):
+                if store.raw is not None:
+                    return store.raw
+                if store.parts:
+                    return next(iter(store.parts[0].values()))
+        return next(iter(self.gate_sums.values()), None)
+
+    @property
+    def batch_size(self) -> int:
+        sample = self._batch_sample()
+        return 0 if sample is None else sample.shape[0]
+
+    @property
+    def is_initialized(self) -> bool:
+        return self.seen > 0 and bool(self.layer_caches)
+
+    @property
+    def is_linear(self) -> list[bool]:
+        return [False] * len(self.layer_caches)
+
+    @property
+    def is_sliding(self) -> list[bool]:
+        return [False] * len(self.layer_caches)
+
+    @property
+    def is_dummy(self) -> list[bool]:
+        return [False] * len(self.layer_caches)
+
     @property
     def is_compileable(self) -> bool:
         return False
@@ -416,24 +453,7 @@ class HyperNix0xV33Cache(Cache):
         """Expand every recurrent/cache tensor for beam or return-sequence expansion."""
         if repeats == 1:
             return
-        sample = None
-        for layer_cache in self.layer_caches.values():
-            for name in layer_cache.tensors():
-                sample = getattr(layer_cache, name)
-                if sample is not None:
-                    break
-            if sample is None:
-                for store in (layer_cache.key_old, layer_cache.value_old, layer_cache.summary_key, layer_cache.summary_value):
-                    if store.raw is not None:
-                        sample = store.raw
-                        break
-                    if store.parts:
-                        sample = next(iter(store.parts[0].values()))
-                        break
-            if sample is not None:
-                break
-        if sample is None and self.gate_sums:
-            sample = next(iter(self.gate_sums.values()))
+        sample = self._batch_sample()
         if sample is None:
             return
         indices = torch.arange(sample.shape[0], device=sample.device).repeat_interleave(repeats)
