@@ -412,6 +412,39 @@ class HyperNix0xV33Cache(Cache):
             layer_cache.select_batch(indices)
         self.gate_sums = {k: v.index_select(0, indices.to(v.device)) for k, v in self.gate_sums.items()}
 
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        """Expand every recurrent/cache tensor for beam or return-sequence expansion."""
+        if repeats == 1:
+            return
+        sample = None
+        for layer_cache in self.layer_caches.values():
+            for name in layer_cache.tensors():
+                sample = getattr(layer_cache, name)
+                if sample is not None:
+                    break
+            if sample is None:
+                for store in (layer_cache.key_old, layer_cache.value_old, layer_cache.summary_key, layer_cache.summary_value):
+                    if store.raw is not None:
+                        sample = store.raw
+                        break
+                    if store.parts:
+                        sample = next(iter(store.parts[0].values()))
+                        break
+            if sample is not None:
+                break
+        if sample is None and self.gate_sums:
+            sample = next(iter(self.gate_sums.values()))
+        if sample is None:
+            return
+        indices = torch.arange(sample.shape[0], device=sample.device).repeat_interleave(repeats)
+        self.batch_select_indices(indices)
+
+    def reset(self) -> None:
+        """Clear this cache in place so it can be reused for a fresh prompt."""
+        self.layer_caches.clear()
+        self.gate_sums.clear()
+        self.seen = 0
+
     def nbytes(self) -> int:
         return sum(c.nbytes() for c in self.layer_caches.values()) + sum(
             t.numel() * t.element_size() for t in self.gate_sums.values()
@@ -1084,7 +1117,9 @@ class HyperNix0xV33ForCausalLM(HyperNix0xV33PreTrainedModel, GenerationMixin):
             next_sequence_length = input_ids.shape[1] - cache.seen
         else:
             next_sequence_length = None
-        return super().prepare_inputs_for_generation(
+        # Bypass V3/V3-2's no-cache overrides: they intentionally force the full prompt.
+        return GenerationMixin.prepare_inputs_for_generation(
+            self,
             input_ids,
             next_sequence_length=next_sequence_length,
             cache=cache,
