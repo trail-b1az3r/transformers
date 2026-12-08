@@ -950,6 +950,7 @@ class HyperNix0xV33ForCausalLM(HyperNix0xV32ForCausalLM):
             next_sequence_length = input_ids.shape[1] - cache.seen
         else:
             next_sequence_length = None
+        # Bypass V3/V3-2's no-cache overrides: they intentionally force the full prompt.
         return GenerationMixin.prepare_inputs_for_generation(
             self,
             input_ids,
